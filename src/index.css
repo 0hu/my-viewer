@@ -1,0 +1,28 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  background: #111;
+  color: #eee;
+}
+
+body {
+  margin: 0;
+}
+
+canvas {
+  display: block;
+}
+
+/* 3D 화면: 창 전체를 덮는다 */
+.viewer {
+  position: fixed;
+  inset: 0;
+}
+
+/* 제목: 3D 위에 떠 있게 */
+h1 {
+  position: relative;
+  margin: 0;
+  padding: 16px;
+  pointer-events: none; /* 제목 위에서도 마우스로 카메라를 돌릴 수 있게 */
+}
