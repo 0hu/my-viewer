@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4          # 1) 저장소 코드 내려받기
       - uses: actions/setup-node@v4        # 2) Node 설치
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
       - run: npm ci                        # 3) package-lock.json 그대로 설치
       - run: npm run build                 # 4) dist/ 만들기 (3단계와 같은 명령)
