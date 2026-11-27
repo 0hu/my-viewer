@@ -1,4 +1,8 @@
-# React + TypeScript + Vite
+# my-viewer
+
+Gaussian Splat과 glb 모델을 레이어로 배치하는 웹 뷰어 · **데모: https://0hu.github.io/my-viewer/**
+
+## React + TypeScript + Vite
 
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
 
