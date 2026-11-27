@@ -9,6 +9,7 @@ import {
   SplatEditSdfType,
   SplatMesh,
 } from "@sparkjsdev/spark";
+import { PerfMonitor, type LoadHandle, type PerfSnapshot } from "./perf.ts";
 
 // 엔진 ↔ React 사이의 약속(사본의 모양). 아직 scene.ts에도 같은 게 있고, App을 옮길 때 이쪽만 남긴다.
 export type Vec3 = { x: number; y: number; z: number };
@@ -158,6 +159,7 @@ export class ViewerEngine {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly sparkRenderer: SparkRenderer;
   private readonly controls: OrbitControls;
+  private readonly perf = new PerfMonitor(); // FPS·불러오기 시간 측정 (perf.ts)
 
   // 레이어: 진짜 자료(칠판). 밖에는 getLayers()로 사본(종이)만 내보낸다.
   private readonly layers = new Map<string, Layer>();
@@ -211,21 +213,59 @@ export class ViewerEngine {
     window.addEventListener("resize", this.onResize);
 
     // 브라우저가 화면을 새로 그릴 때마다(보통 1초에 60번) 호출된다.
-    this.renderer.setAnimationLoop(() => {
+    // time = 이번 프레임 시각(ms, performance.now()와 같은 기준)
+    this.renderer.setAnimationLoop((time) => {
       this.controls.update(); // 관성 계산 → 카메라 위치 갱신
       this.renderer.render(this.scene, this.camera); // 갱신된 카메라로 찍기
+      // 그린 "다음에" 잰다. 그래야 "이 프레임에 화면에 나왔다"가 맞는 말이 된다.
+      this.perf.frame(time, this.sparkRenderer, this.renderer.info.render.calls);
     });
   }
 
   // 파일을 읽어서 레이어로 추가한다. 로딩이 성공한 뒤에만 등록하고, 실패하면 에러를 위로 던진다.
   async loadFile(file: File) {
-    const bytes = await file.arrayBuffer();
+    const load = this.perf.beginLoad(file.name);
+    try {
+      const bytes = await file.arrayBuffer();
+      load.fetched(bytes.byteLength);
+      await this.addLayerFromBytes(file.name, bytes, load);
+    } catch (error) {
+      load.failed();
+      throw error;
+    }
+  }
 
+  // 주소(URL)에서 내려받아 레이어로 추가한다. 샘플(같은 사이트의 ./butterfly.spz)용.
+  // loadFile과 다른 건 "바이트를 어디서 얻느냐"뿐이다. 그다음은 addLayerFromBytes가 똑같이 한다.
+  async loadUrl(url: string) {
+    const name = url.split("/").pop() || url;
+    const load = this.perf.beginLoad(name);
+    try {
+      const response = await fetch(url);
+      // fetch는 404여도 에러를 던지지 않는다. 직접 확인해야 한다.
+      if (!response.ok) throw new Error(`내려받기 실패: ${response.status} ${response.statusText}`);
+      const bytes = await response.arrayBuffer();
+      load.fetched(bytes.byteLength);
+      await this.addLayerFromBytes(name, bytes, load);
+    } catch (error) {
+      load.failed();
+      throw error;
+    }
+  }
+
+  // 지금 측정값의 사본. React가 0.5초마다 한 번씩 읽어 간다.
+  getPerf(): PerfSnapshot {
+    return this.perf.snapshot();
+  }
+
+  // 바이트 → 레이어 → 무대에 올리기. loadFile과 loadUrl이 같이 쓴다.
+  private async addLayerFromBytes(name: string, bytes: ArrayBuffer, load: LoadHandle) {
     // 파일 종류에 따라 "읽는 방법"만 다르다. 결과는 둘 다 같은 Layer 모양이다. (어댑터)
-    const isGltf = /\.(glb|gltf)$/i.test(file.name);
+    const isGltf = /\.(glb|gltf)$/i.test(name);
     const layer = isGltf
-      ? await this.createGltfLayer(file.name, bytes)
-      : await this.createSplatLayer(file.name, bytes);
+      ? await this.createGltfLayer(name, bytes)
+      : await this.createSplatLayer(name, bytes);
+    load.parsed(isGltf ? "gltf" : "splat"); // 여기부터 "첫 프레임"은 렌더 루프의 perf.frame()이 찾는다
 
     // 여기부터는 종류와 상관없이 똑같다.
     this.scene.add(layer.object);

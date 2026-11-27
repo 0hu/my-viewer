@@ -26,3 +26,16 @@ h1 {
   padding: 16px;
   pointer-events: none; /* 제목 위에서도 마우스로 카메라를 돌릴 수 있게 */
 }
+
+/* 측정 창: 오른쪽 위, 마우스는 통과 */
+.perf {
+  position: fixed;
+  top: 8px;
+  right: 8px;
+  margin: 0;
+  padding: 8px 10px;
+  font: 12px/1.5 ui-monospace, monospace;
+  background: rgba(0, 0, 0, 0.6);
+  border-radius: 6px;
+  pointer-events: none;
+}

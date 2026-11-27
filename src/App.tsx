@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
-import {
+import type {
   ViewerEngine,
-  type CropSettings,
-  type LayerCrop,
-  type LayerInfo,
-  type Vec3,
+  CropSettings,
+  LayerCrop,
+  LayerInfo,
+  Vec3,
 } from "./ViewerEngine.ts";
 import { parseProject, serializeProject } from "./project.ts";
+import { PerfOverlay } from "./PerfOverlay.tsx";
 
 const AXES = ["x", "y", "z"] as const;
 
@@ -135,16 +136,40 @@ function App() {
     const container = containerRef.current; // (가) 손잡이가 가리키는 실제 div 꺼내기
     if (!container) return; // 혹시 없으면 아무것도 안 함
 
-    const viewer = new ViewerEngine(container);
-    viewerRef.current = viewer;
+    // 무거운 엔진(Three.js + Spark, 번들의 대부분)은 화면이 먼저 뜬 뒤에 따로 내려받는다. (코드 분할)
+    // import()는 "나중에 파일을 받아 오는" 약속(Promise)을 돌려준다.
+    // 받는 사이 컴포넌트가 사라질 수 있어서(StrictMode는 개발 중 일부러 한 번 지웠다 다시 만든다) cancelled로 확인한다.
+    let cancelled = false;
+    let cleanup: (() => void) | undefined;
 
-    // 엔진이 "바뀌었어요" 하고 알릴 때마다 사본 목록을 다시 받아 React 상태에 넣는다.
-    const unsubscribe = viewer.subscribe(() => setLayers(viewer.getLayers()));
+    import("./ViewerEngine.ts").then(({ ViewerEngine }) => {
+      if (cancelled) return;
+
+      const viewer = new ViewerEngine(container);
+      viewerRef.current = viewer;
+
+      // 엔진이 "바뀌었어요" 하고 알릴 때마다 사본 목록을 다시 받아 React 상태에 넣는다.
+      const unsubscribe = viewer.subscribe(() => setLayers(viewer.getLayers()));
+
+      // 테스트 자동화가 숫자를 읽을 수 있게 window.__viewerPerf를 열어 둔다.
+      (window as unknown as { __viewerPerf?: () => unknown }).__viewerPerf = () => viewer.getPerf();
+      // 주소에 ?sample 이 붙어 있으면 같은 사이트의 샘플(나비)을 바로 불러온다. 측정을 매번 똑같이 시작하려는 용도.
+      if (new URLSearchParams(location.search).has("sample")) {
+        viewer.loadUrl("./butterfly.spz").catch((error) => {
+          setErrorMessage(`샘플: ${error instanceof Error ? error.message : String(error)}`);
+        });
+      }
+
+      cleanup = () => {
+        unsubscribe();
+        viewer.dispose();
+        viewerRef.current = null;
+      };
+    });
 
     return () => {
-      unsubscribe();
-      viewer.dispose();
-      viewerRef.current = null;
+      cancelled = true;
+      cleanup?.();
     };
   }, []);
 
@@ -173,6 +198,17 @@ function App() {
     }
 
     event.target.value = "";
+  }
+
+  async function handleLoadSample() {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    setErrorMessage(null);
+    try {
+      await viewer.loadUrl("./butterfly.spz");
+    } catch (error) {
+      setErrorMessage(`샘플: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   function handleRemove(id: string) {
@@ -252,6 +288,7 @@ function App() {
   return (
     <>
       <div ref={containerRef} className="viewer" />
+      <PerfOverlay read={() => viewerRef.current?.getPerf() ?? null} />
       <h1>My Viewer</h1>
       {errorMessage && (
         <p style={{ position: "relative", color: "salmon" }}>{errorMessage}</p>
@@ -263,6 +300,9 @@ function App() {
         onChange={handleChangeInput}
         style={{ position: "relative" }}
       />
+      <button onClick={handleLoadSample} style={{ position: "relative" }}>
+        샘플 불러오기
+      </button>
       <button
         onClick={handleSaveProject}
         disabled={layers.length === 0}
