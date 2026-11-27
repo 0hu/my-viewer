@@ -1,0 +1,41 @@
+# main 브랜치에 push될 때마다 빌드해서 GitHub Pages에 올린다.
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]      # main에 올라오면 자동 실행
+  workflow_dispatch:      # GitHub 화면에서 수동 실행 버튼도 제공
+
+permissions:
+  contents: read          # 코드 읽기
+  pages: write            # Pages에 올리기
+  id-token: write         # 배포할 때 본인 확인용 토큰
+
+concurrency:
+  group: pages
+  cancel-in-progress: true  # 연달아 push하면 이전 배포는 취소
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4          # 1) 저장소 코드 내려받기
+      - uses: actions/setup-node@v4        # 2) Node 설치
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci                        # 3) package-lock.json 그대로 설치
+      - run: npm run build                 # 4) dist/ 만들기 (3단계와 같은 명령)
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist                       # 5) dist/를 배포 묶음으로 업로드
+
+  deploy:
+    needs: build                           # build가 성공해야 실행
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4      # 6) 묶음을 Pages에 공개
