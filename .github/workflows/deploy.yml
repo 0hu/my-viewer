@@ -19,14 +19,14 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4          # 1) 저장소 코드 내려받기
-      - uses: actions/setup-node@v4        # 2) Node 설치
+      - uses: actions/checkout@v7          # 1) 저장소 코드 내려받기
+      - uses: actions/setup-node@v7        # 2) Node 설치
         with:
           node-version: 24   # npm 11 사용 (lock 파일과 맞춤)
           cache: npm
       - run: npm ci                        # 3) package-lock.json 그대로 설치
       - run: npm run build                 # 4) dist/ 만들기 (3단계와 같은 명령)
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: dist                       # 5) dist/를 배포 묶음으로 업로드
 
@@ -38,4 +38,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4      # 6) 묶음을 Pages에 공개
+        uses: actions/deploy-pages@v5      # 6) 묶음을 Pages에 공개
