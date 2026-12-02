@@ -11,6 +11,10 @@ import {
 } from "@sparkjsdev/spark";
 import { PerfMonitor, type LoadHandle, type PerfSnapshot } from "./perf.ts";
 
+// 따라가는 카메라: 차의 뒤쪽으로 얼마나 물러나고(거리), 위로 얼마나 올릴지(높이)
+const FOLLOW_DISTANCE = 8;
+const FOLLOW_HEIGHT = 10;
+
 // 엔진 ↔ React 사이의 약속(사본의 모양). 아직 scene.ts에도 같은 게 있고, App을 옮길 때 이쪽만 남긴다.
 export type Vec3 = { x: number; y: number; z: number };
 export type LayerInfo = {
@@ -43,7 +47,10 @@ function toVec3(v: THREE.Vector3): Vec3 {
 // 레이어의 "배치" 네 가지. LayerInfo에서 id·name·crop을 뺀 것과 같다(Pick = "이 속성만 골라서").
 // LayerInfo가 바뀌면 이 타입도 따라 바뀌어서, 배치를 입히는 코드가 어긋나면 타입 에러로 알려 준다.
 // crop은 프로젝트 파일에서 올 때만 있는 "선택" 칸이다. (옛 파일·glTF에는 없다)
-export type LayerLayout = Pick<LayerInfo, "visible" | "position" | "rotation" | "scale"> & {
+export type LayerLayout = Pick<
+  LayerInfo,
+  "visible" | "position" | "rotation" | "scale"
+> & {
   crop?: CropSettings;
 };
 
@@ -104,8 +111,16 @@ function createCropBox(splat: SplatMesh): CropBox {
 // (setLayerCrop과 applyLayout이 같이 쓴다)
 function applyCropSettings(crop: CropBox, settings: CropSettings) {
   crop.edit.visible = settings.enabled;
-  crop.box.position.set(settings.center.x, settings.center.y, settings.center.z);
-  crop.box.scale.set(settings.size.x / 2, settings.size.y / 2, settings.size.z / 2);
+  crop.box.position.set(
+    settings.center.x,
+    settings.center.y,
+    settings.center.z,
+  );
+  crop.box.scale.set(
+    settings.size.x / 2,
+    settings.size.y / 2,
+    settings.size.z / 2,
+  );
 }
 
 // glTF 장면 안의 모든 메시를 돌면서 GPU 메모리(지오메트리, 재질, 텍스처)를 돌려준다.
@@ -114,7 +129,9 @@ function disposeObject3D(root: THREE.Object3D) {
     if (!(child instanceof THREE.Mesh)) return;
 
     child.geometry.dispose();
-    const materials = Array.isArray(child.material) ? child.material : [child.material];
+    const materials = Array.isArray(child.material)
+      ? child.material
+      : [child.material];
     for (const material of materials) {
       for (const value of Object.values(material)) {
         if (value instanceof THREE.Texture) value.dispose();
@@ -150,6 +167,20 @@ function applyLayout(layer: Layer, layout: LayerLayout) {
   }
 }
 
+// 경로 주행 한 건의 상태. 레이어 하나가 "닫힌 곡선(루프)" 위를 일정한 속도로 달린다.
+// - curve: 지나갈 점들을 부드럽게 이은 곡선. 마지막 점에서 첫 점으로 다시 이어진다.
+// - length: 곡선 전체 길이(월드 단위). 한 바퀴가 몇 칸인지 알아야 "속도 → 진행 비율"로 바꿀 수 있다.
+// - speed: 초당 몇 칸을 가는지.
+// - distance: 지금까지 달린 거리. 매 프레임 speed × 경과 시간만큼 늘어난다.
+// - yawOffset: 모델의 "앞"이 +Z가 아닐 때 맞추는 보정 각도(라디안).
+type PathAnim = {
+  curve: THREE.CatmullRomCurve3;
+  length: number;
+  speed: number;
+  distance: number;
+  yawOffset: number;
+};
+
 // 클로저(startScene) 대신 클래스로 만든 엔진.
 // 기본 무대 + 레이어 관리.
 export class ViewerEngine {
@@ -171,6 +202,13 @@ export class ViewerEngine {
   // 구독자 명단: "레이어가 바뀌면 알려 주세요" 하고 등록한 함수들.
   // Set은 같은 함수를 두 번 넣어도 한 번만 들어간다.
   private readonly listeners = new Set<() => void>();
+
+  // 경로를 달리는 중인 레이어들(레이어 id → 주행 상태).
+  private readonly paths = new Map<string, PathAnim>();
+  private lastTime = 0; // 지난 프레임 시각(ms). 이번 시각과의 차이가 "경과 시간(dt)"이다.
+
+  // 카메라가 따라가는 레이어의 id. null이면 평소처럼 마우스로 돌리는 자유 시점.
+  private followId: string | null = null;
 
   // 이벤트 함수는 "화살표 함수 필드"로 만든다.
   // 화살표 함수는 만들어진 자리의 this(= 이 엔진)를 기억해서,
@@ -215,10 +253,23 @@ export class ViewerEngine {
     // 브라우저가 화면을 새로 그릴 때마다(보통 1초에 60번) 호출된다.
     // time = 이번 프레임 시각(ms, performance.now()와 같은 기준)
     this.renderer.setAnimationLoop((time) => {
-      this.controls.update(); // 관성 계산 → 카메라 위치 갱신
+      // 경과 시간(초). 첫 프레임은 0, 탭을 오래 떠났다 돌아온 경우엔 순간이동하지 않게 0.1초로 제한한다.
+      const dt = this.lastTime
+        ? Math.min((time - this.lastTime) / 1000, 0.1)
+        : 0;
+      this.lastTime = time;
+      this.updatePaths(dt); // 경로를 달리는 레이어들 움직이기
+      this.updateFollowCamera(); // 따라가는 중이면 카메라를 차 뒤로 옮기기
+
+      // 따라가는 중에 update()를 부르면 카메라가 컨트롤의 타깃 쪽으로 도로 돌아가 버린다. 그래서 건너뛴다.
+      if (!this.followId) this.controls.update(); // 관성 계산 → 카메라 위치 갱신
       this.renderer.render(this.scene, this.camera); // 갱신된 카메라로 찍기
       // 그린 "다음에" 잰다. 그래야 "이 프레임에 화면에 나왔다"가 맞는 말이 된다.
-      this.perf.frame(time, this.sparkRenderer, this.renderer.info.render.calls);
+      this.perf.frame(
+        time,
+        this.sparkRenderer,
+        this.renderer.info.render.calls,
+      );
     });
   }
 
@@ -243,7 +294,10 @@ export class ViewerEngine {
     try {
       const response = await fetch(url);
       // fetch는 404여도 에러를 던지지 않는다. 직접 확인해야 한다.
-      if (!response.ok) throw new Error(`내려받기 실패: ${response.status} ${response.statusText}`);
+      if (!response.ok)
+        throw new Error(
+          `내려받기 실패: ${response.status} ${response.statusText}`,
+        );
       const bytes = await response.arrayBuffer();
       load.fetched(bytes.byteLength);
       await this.addLayerFromBytes(name, bytes, load);
@@ -259,7 +313,11 @@ export class ViewerEngine {
   }
 
   // 바이트 → 레이어 → 무대에 올리기. loadFile과 loadUrl이 같이 쓴다.
-  private async addLayerFromBytes(name: string, bytes: ArrayBuffer, load: LoadHandle) {
+  private async addLayerFromBytes(
+    name: string,
+    bytes: ArrayBuffer,
+    load: LoadHandle,
+  ) {
     // 파일 종류에 따라 "읽는 방법"만 다르다. 결과는 둘 다 같은 Layer 모양이다. (어댑터)
     const isGltf = /\.(glb|gltf)$/i.test(name);
     const layer = isGltf
@@ -321,7 +379,10 @@ export class ViewerEngine {
     return missing;
   }
 
-  private async createSplatLayer(name: string, bytes: ArrayBuffer): Promise<Layer> {
+  private async createSplatLayer(
+    name: string,
+    bytes: ArrayBuffer,
+  ): Promise<Layer> {
     const splat = new SplatMesh({ fileBytes: bytes, fileName: name });
 
     try {
@@ -346,7 +407,10 @@ export class ViewerEngine {
     };
   }
 
-  private async createGltfLayer(name: string, bytes: ArrayBuffer): Promise<Layer> {
+  private async createGltfLayer(
+    name: string,
+    bytes: ArrayBuffer,
+  ): Promise<Layer> {
     // 읽기에 실패하면 여기서 에러가 던져진다. 아직 아무것도 만들어 두지 않았으니 치울 것도 없다.
     const gltf = await new GLTFLoader().parseAsync(bytes, "");
     const root = gltf.scene;
@@ -430,7 +494,11 @@ export class ViewerEngine {
     layer.object.forEachSplat((_index, center) => {
       total++;
       p.copy(center).applyMatrix4(splatToBox);
-      if (Math.abs(p.x) <= half.x && Math.abs(p.y) <= half.y && Math.abs(p.z) <= half.z) {
+      if (
+        Math.abs(p.x) <= half.x &&
+        Math.abs(p.y) <= half.y &&
+        Math.abs(p.z) <= half.z
+      ) {
         inside++;
       }
     });
@@ -454,6 +522,8 @@ export class ViewerEngine {
     this.scene.remove(layer.object);
     layer.dispose();
     this.layers.delete(id);
+    this.paths.delete(id); // 주행 중이었다면 같이 멈춘다
+    if (this.followId === id) this.setFollowCamera(null); // 따라가던 레이어면 자유 시점으로 돌아간다
     this.notify();
   }
 
@@ -496,6 +566,105 @@ export class ViewerEngine {
     this.notify();
   }
 
+  // 레이어를 경로 위에서 달리게 한다. points는 지나갈 점들(3개 이상), 마지막 점에서 첫 점으로 이어지는 루프다.
+  // speed는 초당 이동 거리, yawOffsetDeg는 모델의 "앞"이 +Z 방향이 아닐 때 맞추는 보정(도).
+  startLayerPath(id: string, points: Vec3[], speed: number, yawOffsetDeg = 0) {
+    const layer = this.layers.get(id);
+    if (!layer || points.length < 3) return;
+
+    // 두 번째 인자 true = 닫힌 곡선. 점들을 부드럽게 지나가는 Catmull-Rom 곡선을 만든다.
+    const curve = new THREE.CatmullRomCurve3(
+      points.map((p) => new THREE.Vector3(p.x, p.y, p.z)),
+      true,
+    );
+    this.paths.set(id, {
+      curve,
+      length: curve.getLength(),
+      speed,
+      distance: 0,
+      yawOffset: THREE.MathUtils.degToRad(yawOffsetDeg),
+    });
+  }
+
+  stopLayerPath(id: string) {
+    this.paths.delete(id);
+  }
+
+  // 매 프레임 호출: 달리는 레이어마다 거리를 늘리고, 그 지점의 위치와 진행 방향을 입힌다.
+  // 위치가 프레임마다 바뀌지만 notify는 하지 않는다. (초당 60번 React를 다시 그리게 되니까)
+  private updatePaths(dt: number) {
+    for (const [id, anim] of this.paths) {
+      const layer = this.layers.get(id);
+      if (!layer) {
+        this.paths.delete(id); // 레이어가 사라졌으면 주행 상태도 치운다
+        continue;
+      }
+
+      anim.distance += anim.speed * dt;
+      // 곡선 위 비율(0~1). % 1로 한 바퀴를 돌면 처음으로 돌아간다.
+      const u = (anim.distance / anim.length) % 1;
+
+      // getPointAt/getTangentAt은 "거리 기준"이라 점 간격이 달라도 일정한 속도로 간다.
+      const position = anim.curve.getPointAt(u);
+      const tangent = anim.curve.getTangentAt(u); // 진행 방향(길이 1)
+
+      layer.object.position.copy(position);
+      // 모델의 +Z가 "앞"이라고 가정하고, +Z를 진행 방향으로 돌리는 y축 회전각을 구한다.
+      layer.object.rotation.y =
+        Math.atan2(tangent.x, tangent.z) + anim.yawOffset;
+    }
+  }
+
+  // 지금 카메라가 따라가는 레이어 id. 자유 시점이면 null. (App의 버튼 표시용)
+  getFollowId(): string | null {
+    return this.followId;
+  }
+
+  // 카메라가 따라갈 레이어를 정한다. null이면 마우스로 돌리는 자유 시점으로 돌아간다.
+  setFollowCamera(id: string | null) {
+    if (id !== null && !this.layers.has(id)) return; // 없는 레이어는 무시
+    const prevId = this.followId;
+    this.followId = id;
+
+    // 자유 시점으로 돌아갈 때: 컨트롤의 회전 중심(target)을 방금까지 보던 차로 옮긴다.
+    // 따라가는 동안 controls.update()를 건너뛰어서 target이 옛 자리에 남아 있다.
+    // 그대로 두면 다음 update()가 카메라를 그 옛 target 쪽으로 홱 돌려 버린다.
+    if (id === null && prevId) {
+      const prev = this.layers.get(prevId);
+      if (prev) this.controls.target.copy(prev.object.position);
+    }
+    this.notify(); // 버튼 표시(따라가기/자유 시점)가 바뀌어야 하니 한 번만 알린다
+  }
+
+  // 매 프레임 호출: 따라가는 중이면 카메라를 차 뒤쪽 위로 옮기고 차를 바라보게 한다.
+  private updateFollowCamera() {
+    if (!this.followId) return; // 자유 시점이면 할 일 없음
+    const layer = this.layers.get(this.followId);
+    if (!layer) return;
+
+    const car = layer.object.position;
+    // 차가 실제로 달리는 방향의 각도. yawOffset은 "모델을 돌려 준 각도"일 뿐 진행 방향이 아니라서 뺀다.
+    // (주행 중이 아니면 보정이 없으니 0)
+    const yaw =
+      layer.object.rotation.y - (this.paths.get(this.followId)?.yawOffset ?? 0);
+
+    // ① yaw로 차의 앞 방향(수평, 길이 1)을 만든다. Ry(yaw)를 (0,0,1)에 곱한 결과.
+    const forward = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+
+    // ② 카메라가 있을 자리 = 차에서 "앞의 반대"로 FOLLOW_DISTANCE, 위로 FOLLOW_HEIGHT.
+    const desired = car.clone();
+
+    desired.addScaledVector(forward, -FOLLOW_DISTANCE); // 뒤로 물러나기 (x, z 동시에)
+    desired.y += FOLLOW_HEIGHT;
+    this.camera.position.copy(desired);
+
+    // ③ 차를 바라보게 한다. lookAt은 카메라의 회전을 "이 점을 향하도록" 바로 계산해 준다.
+    this.camera.lookAt(car);
+
+    // ③ 빈칸: 카메라가 차를 바라보게 하는 한 줄.
+    this.camera.lookAt(car);
+  }
+
   // 정리: 만든 것의 반대 순서로 치운다.
   dispose() {
     this.renderer.setAnimationLoop(null); // 렌더 루프 멈추기
@@ -505,6 +674,7 @@ export class ViewerEngine {
       layer.dispose(); // 남아 있는 레이어 전부 정리 (종류별 치우는 법은 레이어가 알고 있다)
     }
     this.layers.clear();
+    this.paths.clear();
     this.listeners.clear(); // 구독자 명단도 비우기
     this.pendingLayouts.clear();
 
