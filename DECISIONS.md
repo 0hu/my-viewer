@@ -93,7 +93,7 @@
 | 32 | **디퓨전/월드 모델은 뺀다.** 3DGS 복원 + 차량 모델 합성 + 자유 시점으로 드론 뷰 경험을 만든다 | 디퓨전의 목적은 렌더링이 아니라 "예측"이고, 학습·데이터 준비에 일주일급이 든다. 드론 뷰는 3DGS만으로 된다 | 디퓨전 붙이기(나중에 img2img 맛보기 정도만) |
 | 33 | **무거운 단계는 오프라인, 웹은 보기·합성·주행·카메라만.** 왜곡 제거 · 포즈 계산 · 3DGS 학습은 로컬 PC(RTX 3060)에서 장면 하나, 낮춘 해상도로 한다 | 브라우저에서 학습은 못 한다. 3060은 작은 설정이면 충분하다 | 웹에서 학습 |
 | 34 | 데이터는 **nuScenes mini의 장면 하나**(카메라 6개, 카메라 보정값·ego pose 제공). **아직 받지 않았다** | 영상의 테슬라 6개 구성과 같고 COLMAP이 필요 없다. 비상업적(학습용) 라이선스라 공개 배포 전 약관 확인 | 직접 촬영 + COLMAP, Waymo(용량·약관), KITTI(너무 단순) |
-| 35 | 차량은 Sketchfab **"Cartoon Car"**(제작자 wallon, **CC BY 4.0**), `public/cartoon_car/`. **출처 표기가 필요하다**(README에 아직 안 넣음) | 움직임·카메라를 먼저 만들기에는 충분하다. 나중에 교체 가능 | 사실적인 모델(나중) |
+| 35 | 차량은 Sketchfab **"Cartoon Car"**(제작자 wallon, **CC BY 4.0**), `public/cartoon_car/`. **출처 표기는 README에 넣었다** | 움직임·카메라를 먼저 만들기에는 충분하다. 나중에 교체 가능 | 사실적인 모델(나중) |
 | 36 | 여러 파일(`scene.gltf` + `.bin` + `textures/`)을 **`@gltf-transform/cli copy`로 `cartoon_car.glb` 하나(20.7MB)로 합쳤다** | 10번 결정: 엔진은 파일 바이트 하나만 읽어서 `.bin`·텍스처를 못 따라간다 | 엔진에 URL 로더(`GLTFLoader.load`) 추가(미룸) |
 | 37 | **경로 주행**: `startLayerPath`가 `CatmullRomCurve3`(닫힌 곡선)를 만들고, 렌더 루프의 `updatePaths(dt)`가 `distance += speed*dt` → `getPointAt(u)`/`getTangentAt(u)`로 위치와 방향(`atan2(tangent.x, tangent.z) + yawOffset`)을 갱신한다. `dt`는 최대 0.1초로 제한 | `dt`를 곱해 프레임 속도와 무관하게 같은 속도. `getPointAt`은 거리 기준이라 점 간격이 달라도 일정 | `getPoint`(점 기준, 속도 불균일) |
 | 38 | 주행 중 위치 변경은 **`notify()`를 부르지 않는다** | 초당 60번 React를 다시 그리지 않으려고. 대신 위치·회전 슬라이더 숫자는 주행 중 갱신되지 않는다 | 매 프레임 `notify()` |
@@ -104,14 +104,13 @@
 
 ### 현재 상태 (2026-12-02 기준)
 
-- **완료**: `cartoon_car.glb` 주행(`startLayerPath`/`stopLayerPath`/`updatePaths`), 따라가는 카메라(`setFollowCamera`/`updateFollowCamera`/`getFollowId`), App의 "주행 시작/멈춤"·"따라가기/자유 시점" 버튼(glTF 레이어에만). `tsc` 타입 검사 통과, **브라우저에서 직접 확인함**: 원형 경로를 `yawOffsetDeg` 보정 없이 앞으로 잘 달리고, 따라가는 카메라도 정상 동작.
+- **완료**: `cartoon_car.glb` 주행(`startLayerPath`/`stopLayerPath`/`updatePaths`), 따라가는 카메라(`setFollowCamera`/`updateFollowCamera`/`getFollowId`), App의 "주행 시작/멈춤"·"따라가기/자유 시점" 버튼(glTF 레이어에만). `tsc` 타입 검사 통과, **브라우저에서 직접 확인함**: 원형 경로를 `yawOffsetDeg` 보정 없이 앞으로 잘 달리고, 따라가는 카메라도 정상 동작. **PR #1로 `main`에 머지 완료.** README에 차량 출처 표기(CC BY 4.0) 추가 완료.
 - `ViewerEngine.ts`는 `import()`로 나중에 받는 모듈이라, 그 파일을 고친 뒤에는 **브라우저 새로고침(HMR 아님)** 이 필요하다 — 안 그러면 메모리의 옛 인스턴스에 새 메서드가 없어 `is not a function` 오류가 난다.
 
 ### 이어서 할 일
 
-1. README에 차량 출처 표기를 넣는다: 3D model "Cartoon Car" by wallon (https://sketchfab.com/realwallon), CC BY 4.0, https://sketchfab.com/3d-models/cartoon-car-09431a8df4344a84aa83a4095bef10fc
-2. nuScenes mini 장면 하나로 3DGS를 학습해 splat을 뷰어에 올린다(좌표축은 레이어 회전으로 맞춘다).
-3. 이후 주행 경로를 nuScenes의 ego pose로 교체, 실사/복원 비교 화면(4단계).
+1. nuScenes mini 장면 하나로 3DGS를 학습해 splat을 뷰어에 올린다(좌표축은 레이어 회전으로 맞춘다).
+2. 이후 주행 경로를 nuScenes의 ego pose로 교체, 실사/복원 비교 화면(4단계).
 
 ### 진행 방식 (사용자 합의)
 
