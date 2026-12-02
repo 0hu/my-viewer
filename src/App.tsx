@@ -122,6 +122,13 @@ function CropControls({
   );
 }
 
+// 주행 테스트용 경로: 원점을 중심으로 반지름 4인 원을 8개 점으로 나눈 것. (엔진이 부드러운 곡선으로 이어 준다)
+const CIRCLE_PATH: Vec3[] = Array.from({ length: 8 }, (_, i) => {
+  const angle = (i / 8) * Math.PI * 2;
+  return { x: Math.cos(angle) * 4, y: 0, z: Math.sin(angle) * 4 };
+});
+const DRIVE_SPEED = 2; // 초당 이동 거리
+
 function App() {
   // 캔버스를 붙일 <div>를 가리키는 손잡이. 처음엔 아직 div가 없으니 null.
   const containerRef = useRef<HTMLDivElement>(null);
@@ -244,6 +251,21 @@ function App() {
     if (!viewer) return;
 
     viewer.setLayerScale(id, scale);
+  }
+
+  function handleStartDrive(id: string) {
+    viewerRef.current?.startLayerPath(id, CIRCLE_PATH, DRIVE_SPEED);
+  }
+
+  function handleStopDrive(id: string) {
+    viewerRef.current?.stopLayerPath(id);
+  }
+
+  // 토글: 이미 이 레이어를 따라가는 중이면 자유 시점으로, 아니면 이 레이어를 따라가게 한다.
+  function handleToggleFollow(id: string) {
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    viewer.setFollowCamera(viewer.getFollowId() === id ? null : id);
   }
 
   function handleChangeCrop(id: string, crop: CropSettings) {
@@ -393,6 +415,16 @@ function App() {
                 onCount={() => viewerRef.current?.countSplatsInCrop(layer.id) ?? null}
               />
             )}{" "}
+            {/* crop이 없는 레이어(glTF = 차량)만 주행 버튼을 보여 준다 */}
+            {!layer.crop && (
+              <>
+                <button onClick={() => handleStartDrive(layer.id)}>주행 시작</button>
+                <button onClick={() => handleStopDrive(layer.id)}>주행 멈춤</button>{" "}
+                <button onClick={() => handleToggleFollow(layer.id)}>
+                  {viewerRef.current?.getFollowId() === layer.id ? "자유 시점" : "따라가기"}
+                </button>{" "}
+              </>
+            )}
             <button onClick={() => handleRemove(layer.id)}>삭제</button>
           </li>
         ))}
