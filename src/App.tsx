@@ -274,6 +274,9 @@ function App() {
     for (const layer of viewer.getLayers()) viewer.removeLayer(layer.id);
     try {
       await viewer.loadUrl(`./${id}/splat.ply`);
+      // nuScenes splat은 전부 같은 체인(46번 결정)으로 export돼서 X축 -90도가 기본값이다.
+      const splatLayer = viewer.getLayers().find((layer) => layer.name === "splat.ply");
+      if (splatLayer) viewer.setLayerRotation(splatLayer.id, { x: -90, y: 0, z: 0 });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setErrorMessage(`${id} splat: ${message}`);
