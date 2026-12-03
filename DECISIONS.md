@@ -101,16 +101,46 @@
 | 40 | `yaw`는 **`rotation.y`에서 `yawOffset`을 뺀 값**으로 따로 구한다(37번 식을 거꾸로 풀면 `+yawOffset`과 `-yawOffset`이 상쇄되어 순수 `atan2(tangent.x, tangent.z)`만 남는다) | `rotation.y`에는 "진행 방향 + 모델 보정각"이 섞여 있다. `forward` 벡터는 보정 안 된 **실제 진행 방향**이어야 카메라가 똑바로 뒤로 물러난다 | `rotation.y`를 그대로 씀(모델이 삐뚤면 카메라도 같이 삐뚤어짐) |
 | 41 | `setFollowCamera`는 끝에서 **`notify()`를 한 번 부른다**(38번과 달리 여기는 매 프레임이 아니라 버튼 누를 때만 호출되니 괜찮다). **`getFollowId()`** 를 추가해 App이 "따라가기/자유 시점" 버튼 라벨을 결정한다 | React는 엔진의 `followId`를 모른다. 버튼 라벨이 바뀌려면 리렌더가 필요하고, 호출 빈도가 낮아 비용이 없다 | `followId`를 `getLayers()`의 `LayerInfo`에 끼워 넣기(레이어마다 중복) |
 | 42 | `FOLLOW_DISTANCE`/`FOLLOW_HEIGHT`를 **6·3 → 8·10**으로 올렸다 | 차 모델의 원점(기준점)이 바닥 근처라, 처음 값(높이 3)으로는 카메라가 차 몸체 안에 박혀 바닥만 보였다. 실제 브라우저에서 보면서 눈대중으로 맞췄다 | 모델 bounds로 자동 계산(glTF는 bounds를 안 둠 — 9번 결정) |
+| 43 | 로컬 3DGS 학습 환경: `D:\nuscenes-pipeline\env`(Python 3.11 venv) + CUDA Toolkit 13.5(`D:\cuda`) + VS2026 MSVC 빌드 도구. nerfstudio의 `nuscenes_dataparser.py`를 패치해 **카메라 6개 전부** 쓰게 함(원래는 1개로 제한됨) | gsplat(splatfacto가 쓰는 3DGS 엔진)이 CUDA 커널을 런타임에 JIT 컴파일해서, nvcc뿐 아니라 MSVC `cl.exe`·ninja까지 다 갖춰야 함 | Linux/WSL로 전환(윈도우에 이미 투자한 설정을 버리게 됨) |
+| 44 | gsplat 빌드 문제 두 가지를 환경변수로 해결: ① `CL=/Zc:preprocessor`(CUDA의 CCCL이 MSVC 신식 전처리기를 요구), ② `MAX_JOBS=2`(기본 `ninja -j 10`이 16GB RAM에서 동시 컴파일로 OOM) | 에러 메시지가 각각 원인을 직접 알려줬다(`#error`, `Catastrophic error: out of memory`) | `-j` 값을 더 낮추거나(1) RAM 증설(느림/비용) |
+| 45 | scene-0655를 **3만 iteration 전체 학습**(RTX 3060, 약 20~25분), `ns-export gaussian-splat`으로 478,603개 Gaussian을 `splat.ply`(113MB, SH coefficients 포맷)로 export. nerfstudio의 체크포인트 로딩에 `weights_only=False`를 명시하는 패치 추가 | PyTorch 2.6+부터 `torch.load` 기본값이 `weights_only=True`로 바뀌어 우리가 직접 학습한 체크포인트(numpy 전역 포함)를 못 읽음. 우리가 만든 파일이라 신뢰 가능 | 체크포인트를 다시 저장하는 방식으로 우회(불필요하게 복잡) |
+| 46 | splat.ply를 뷰어에 올릴 때 **X축 회전 -90도**로 확정 | export된 ply 헤더가 `Vertical Axis: z`라고 명시함(nerfstudio는 Z-up, three.js/Spark는 Y-up). 점 좌표 분포도 Z축 퍼짐이 X·Y보다 작아(10.3 vs 15.8/12.3) 높이축이라는 정황과 일치. **0도일 땐 "벽처럼 서 있는" 모양, -90도일 땐 위에서 내려다보면 평평한 도면처럼 보임을 브라우저에서 직접 확인**(사용자가 카메라를 돌려가며 검증). 크기는 원래 점群이 ±4.5(99%) 범위라 기존 `CIRCLE_PATH` 반경(4)과 비슷해 **기본 크기(1배) 그대로 사용** | 수동으로 여러 각도 시도(각도 정당성 없이 눈대중만); ply 헤더 주석만 믿고 확정(실측 없이 틀릴 뻔함 — 90도 회전 시 "뿌연 방향"이 단순히 맞바뀌는 것만으론 축 정답을 못 가림, "벽 vs 바닥" 모양으로 봐야 함) |
 
-### 현재 상태 (2026-12-02 기준)
+### 현재 상태 (2026-12-03 기준)
 
 - **완료**: `cartoon_car.glb` 주행(`startLayerPath`/`stopLayerPath`/`updatePaths`), 따라가는 카메라(`setFollowCamera`/`updateFollowCamera`/`getFollowId`), App의 "주행 시작/멈춤"·"따라가기/자유 시점" 버튼(glTF 레이어에만). `tsc` 타입 검사 통과, **브라우저에서 직접 확인함**: 원형 경로를 `yawOffsetDeg` 보정 없이 앞으로 잘 달리고, 따라가는 카메라도 정상 동작. **PR #1로 `main`에 머지 완료.** README에 차량 출처 표기(CC BY 4.0) 추가 완료.
 - `ViewerEngine.ts`는 `import()`로 나중에 받는 모듈이라, 그 파일을 고친 뒤에는 **브라우저 새로고침(HMR 아님)** 이 필요하다 — 안 그러면 메모리의 옛 인스턴스에 새 메서드가 없어 `is not a function` 오류가 난다.
+- **완료**: scene-0655 nuScenes 장면으로 3DGS 전체 학습 + export + 뷰어 로딩 + **좌표축 확정(X축 -90도, 크기 1배)까지 전부 끝남**(43~46번). 회전/크기 슬라이더 옆에 숫자(각도/배율)도 표시하도록 `App.tsx`에 추가함.
+- 학습 파이프라인(`D:\nuscenes-pipeline`)은 **my-viewer 저장소 바깥**(오프라인 작업용)이라 git에는 안 올라간다 — DECISIONS.md에만 기록해 둔다.
+
+| 47 | `D:\nuscenes-pipeline\scripts\export_ego_path.py`로 scene-0655의 **LIDAR_TOP ego_pose**(샘플마다 1개, 41개)를 뽑아 `src/egoPath.ts`의 `EGO_PATH`로 교체(`CIRCLE_PATH` 삭제) | nuscenes_dataparser.py가 카메라 포즈에 적용한 것과 **완전히 같은 체인**(transform1 → opencv↔ns 변환 → transform2 → 중심화 → 스케일 나누기)을 ego_pose에도 그대로 적용해야 splat과 같은 좌표계에 놓인다. 거기에 46번의 X축 -90도 회전까지 미리 적용해서, 좌표를 그대로 써도 맞게 했다 | 카메라 포즈 평균으로 차 위치 근사(오차 생김); 매 프레임 JS에서 변환(불필요하게 복잡, 정적 데이터라 미리 계산이 낫다) |
+| 48 | 경로가 실제 스케일(센터+스케일 나눈 좌표, ±1 안팎)로 바뀌면서 **`DRIVE_SPEED` 2→0.3, 차 크기(`scale`) 1→0.2**로 다시 맞춤 | 기존 값들은 테스트용 `CIRCLE_PATH`(반지름 4)에 맞춰 눈대중으로 잡은 것이었다. 실제 ego 경로는 전체 지름이 약 2 유닛이라, 차 모델의 원래 크기(글자 그대로의 three.js 유닛)가 경로보다 커 보여서 다시 눈대중으로 줄였다. `FOLLOW_DISTANCE`/`FOLLOW_HEIGHT`(8·10, 42번)는 **이번엔 그대로도 자연스러워서 안 건드림** | 경로 쪽을 늘리기(스케일 되돌리기) — splat과의 정렬이 깨짐 |
+
+| 49 | `egoPath.ts`의 높이(y)를 ego_pose 원값(-0.0184) 대신 **splat 점群의 밀도 최고점(-0.025)**으로 맞춤 | nuScenes의 ego 기준점이 이미 거의 바닥 높이였지만(차이 0.007 ≈ 0.6m), 실제 재구성된 바닥 쪽 수치를 우선하는 게 더 근거 있다 | 그대로 둠(차이가 작아 티 안 날 수도 있지만, 데이터 기반 값을 쓰는 게 원칙에 맞다) |
+| 50 | `updateFollowCamera`의 `FOLLOW_DISTANCE`/`FOLLOW_HEIGHT`에 **레이어의 크기(`scale`) 배율을 곱함** (8·10 고정값 → `8*scale`·`10*scale`) | 차 크기를 0.2배로 줄이자 카메라가 상대적으로 너무 멀어 보임. 매번 손으로 맞추는 대신, 카메라 거리를 차 크기에 비례하게 만들면 다른 크기의 모델에도 똑같이 적용된다 | 전역 상수만 손으로 다시 맞추기(이 장면에서만 맞고 범용성 없음) |
+| 51 | splat.ply의 "크리스탈처럼 보이는" floater를 **포인트 단위 후처리로 거르는 건 포기**하고, 알려진 한계로 남긴다 | scale 임계값(5.0 → 2.0, 상위 0.55%→34% 제거)과 opacity 임계값 둘 다 시도했지만 시각적으로 거의 그대로였다. 데이터로 확인해보니 opacity는 신호가 안 됨(중앙값 0.002 — splatfacto가 원래 저opacity 점을 잔뜩 겹쳐 밀도를 만드는 방식이라 "저opacity=floater"가 아님), scale도 중앙값(1.72)이 이미 장면 크기(약 -7~8.5) 대비 커서 이상치와 정상값 구분이 안 됨. 거리 기반(중심 vs 배경)도 opacity 차이만 보여줄 뿐 floater 신호는 아니었다. 결론: 짧은 주행 클립 + scene contraction/배경 마스킹 없는 vanilla splatfacto 학습의 구조적 결과물이라, 고치려면 재학습 수준의 작업이 필요함 | scale 임계값 추가로 낮추기(장면 디테일까지 날아감); 뷰어에서 렌더링 반경 제한(배경 전체가 같이 사라져 "복원 장면" 느낌이 약해짐 — 기각) |
+
+| 52 | `D:\nuscenes-pipeline\scripts\export_camera_sample.py`로 scene-0655 중간 샘플의 **CAM_FRONT 포즈(위치+회전)** 를 뽑아 `src/cameraSample.ts`(`CAMERA_SAMPLE`)로, 실제 사진은 `public/cam_front_sample.jpg`로 저장. `ViewerEngine`에 **`snapCameraToPose`/`releaseCameraSnap`/`isCameraSnapped`** 추가, `App.tsx`에 "이 사진 위치에서 보기" 버튼 + 실사 겹치기 opacity 슬라이더 추가 | 47번(ego path)과 똑같은 체인(월드 기준 변경+중심화+스케일+X축 -90도)을 **회전까지** 적용해야 three.js 카메라가 실제 사진과 같은 자리·방향을 보게 된다. 회전행렬→쿼터니언 변환(Shepherd's method)을 직접 구현(scipy 의존 피함). 카메라 고정 중엔 `followId`와 같은 방식으로 `OrbitControls.update()`를 건너뛰어야 함(안 그러면 매 프레임 타깃 쪽으로 되돌아감) | 카메라 aspect까지 사진(16:9)에 맞추기(창 비율과 달라져 3D 렌더링이 찌그러짐 — 포기하고 overlay `img`에 `object-fit: contain`으로 사진만 레터박스) |
+| 53 | 샘플을 **1개 → 6개로 확장**(주행 경로 전체 샘플 중 등간격 인덱스). `cameraSample.ts`를 `CAMERA_SAMPLE` 하나 → `CAMERA_SAMPLES: CameraSample[]` 배열로 바꾸고, `App.tsx`에 지점 선택 `<select>` 추가. 사진 파일명도 `cam_front_sample_{0..5}.jpg`로 | 지점 하나만 맞으면 "우연히 맞은 것"일 수 있다. 경로를 따라 퍼진 여러 지점에서 다 맞아야 좌표 변환이 신뢰할 만하다는 근거가 된다. 브라우저에서 **6개 지점 모두 전환하며 도로·건물·차량 위치가 잘 겹치는 것을 확인함**(1/6, 5/6 지점 직접 확인) | 카메라 6종(FRONT 외 5개)까지 늘리기(지금은 데모 목적상 CAM_FRONT만으로 충분, 필요하면 나중에) |
+| 54 | 실사/복원 비교를 **opacity 겹치기 → 와이프(wipe) 슬라이더**로 교체. 사진 `<img>`에 `clip-path: inset(0 (100-wipePosition)% 0 0)`을 걸어 왼쪽 wipePosition%만 보여주고, 오른쪽은 그 아래 splat 렌더링이 그대로 비치게 한다. 경계에 흰 세로선(`<div>`) 추가 | opacity 블렌딩은 두 장을 "섞어서" 반투명하게 보여줘 어느 쪽도 선명하지 않다. 와이프는 각 쪽을 **원래 그대로** 보여줘서 도로·건물 선이 경계에서 끊기지 않고 이어지는지 눈으로 바로 비교된다. 사진은 `<img>` 한 장이라 `clip-path`로 자르는 것만으로 충분하고, 캔버스(복원 화면)는 그 아래에서 그대로 보이니 따로 자를 필요가 없다 | `<canvas>`를 둘로 복제해 각각 다르게 렌더링(splat 쪽엔 카메라가 이미 떠 있어서 불필요하게 무거움); 마우스 드래그로 경계 이동(슬라이더 하나로 충분, 이후 필요하면 추가) |
+| 55 | 카메라를 **CAM_FRONT 1종 → 6종 전부**로 확장. `cameraSample.ts`의 `CAMERA_SAMPLES`가 이제 "6개 지점 × 카메라 6종" = 36개 항목의 평평한 배열이고, `App.tsx`에 지점·카메라 두 `<select>`를 따로 두고 `find`로 조합을 찾는다 | FRONT만으로는 "이 방향만 우연히 맞았을" 가능성이 남는다. BACK·좌우까지 다 맞아야 좌표 변환(회전 포함)이 모든 방향에서 일관되게 맞다는 더 강한 근거가 된다. 브라우저에서 **FRONT, BACK 둘 다 와이프로 확인함** — 도로·건물 경계가 끊기지 않고 이어짐(BACK은 사진 아래쪽에 차량 지붕이 비치는 것도 정상, 뒤쪽 카메라가 차체 위를 넘어다보기 때문) | 지점별로 카메라를 다르게 고정(복잡도만 늘고 이득 없음); 36개를 ID 하나짜리 평평한 셀렉트로(두 축을 따로 고르는 게 UI로 더 이해하기 쉬움) |
+
+### 현재 상태 (2026-12-03, 이어서)
+
+- **완료**: `CIRCLE_PATH` → `EGO_PATH`(실제 nuScenes 주행 경로) 교체, 차 크기 0.2배 + 바닥 높이·따라가기 카메라 거리까지 비례 조정(47~50번). 브라우저에서 차 주행 + 따라가기 카메라 + splat.ply를 **같이** 띄워서 확인 — **차가 스플랫 바닥 위를 달리는 모습이 자연스럽게 보임**.
+- **조사 후 보류**: floater(크리스탈 스파이크) 포인트 단위 후처리 — scale/opacity/거리 임계값 다 시도했지만 구조적 문제라 해결 안 됨(51번). 알려진 한계로 남기고 4단계로 진행.
+- **완료**: 4단계 — "이 사진 위치에서 보기"(52번), **6개 지점으로 확장**(53번), **와이프 슬라이더로 비교 UI 교체**(54번), **카메라 6종 전부로 확장**(55번). 브라우저에서 **여러 지점 × 여러 카메라(FRONT, BACK 확인)에서 와이프 경계를 움직이며 실사↔복원(splat)이 끊김 없이 이어지는 것을 직접 확인함** — 카메라 포즈 좌표 체인이 회전까지 포함해 모든 방향에서 올바르다는 증거.
+
+| 56 | nuScenes-mini **나머지 9개 장면**(scene-0061, 0103, 0553, 0757, 0796, 0916, 1077, 1094, 1100)을 scene-0655와 똑같은 방식으로 학습+export+경로/카메라 샘플 추출. `D:\nuscenes-pipeline\scripts\train_all_scenes.py`로 순서대로(GPU 하나) 돌림, 장면당 32~51분(야간 장면 1100이 가장 큰 splat에 가장 오래 걸림), 9개 합쳐서 약 5시간 46분 | mini가 가진 장면 10개 전부를 학습해야 뷰어에서 "장면을 골라 보기" 데모가 가능해진다. 10개는 서로 다른 장소의 1회성 20초 클립(반복 통과 아님) | 일부만 학습(데모 다양성이 줄어듦); 병렬 학습(GPU 하나뿐이라 의미 없음) |
+| 57 | 뷰어에 **장면 선택 드롭다운** 추가. `src/scenes.ts`에 10개 장면 id·라벨 목록을 두고, 장면을 고르면 기존 레이어를 전부 지운 뒤 `public/{sceneId}/splat.ply`를 `loadUrl`로 새로 올리고, 그 장면의 `ego_path.json`/`camera_samples.json`을 fetch해 `egoPath`/`cameraSamples` state로 교체한다. `egoPath.ts`(하드코딩된 scene-0655 경로)는 삭제, `cameraSample.ts`는 타입만 남김 | 장면마다 ego 경로·카메라 샘플 좌표가 다르므로(저마다 따로 중심화·스케일링됨) 하드코딩 배열 10벌을 유지하는 대신, 학습 파이프라인이 이미 만들어 둔 JSON을 그대로 fetch하는 쪽이 데이터가 한 곳(파이프라인 출력)에만 있어 더 단순하다. splat.ply(장면당 100~430MB, 전체 1.8GB)는 git에 올리기엔 너무 커서 `.gitignore`에 `public/scene-*/` 추가 | 10개 장면 데이터를 TS 배열로 하드코딩(파일이 10배로 커지고 파이프라인 결과와 또 동기화해야 함); splat.ply를 git-lfs로 커밋(설정 비용 대비 지금 당장 이득 적음, 보류) |
 
 ### 이어서 할 일
 
-1. nuScenes mini 장면 하나로 3DGS를 학습해 splat을 뷰어에 올린다(좌표축은 레이어 회전으로 맞춘다).
-2. 이후 주행 경로를 nuScenes의 ego pose로 교체, 실사/복원 비교 화면(4단계).
+1. ~~nuScenes mini 장면 하나로 3DGS를 학습해 splat을 뷰어에 올린다~~ — 완료(43~46번).
+2. ~~주행 경로를 nuScenes의 ego pose로 교체~~ — 완료(47~50번, 실사/복원 비교 화면 전 단계까지).
+3. ~~4단계: "이 사진 위치에서 보기"(실사/복원 비교), 여러 지점, 와이프 슬라이더, 카메라 6종~~ — 완료(52~55번).
+4. ~~나머지 9개 장면 학습 + 장면 선택 UI~~ — 완료(56~57번). 브라우저에서 scene-0061, scene-1100(가장 큰 야간 장면)로 전환해 splat 교체·실사 비교(와이프)까지 확인함.
+5. 다음 단계(미정): floater 재학습(51번에서 보류), 차 모델을 더 사실적인 것으로 교체(사용자가 전에 고른 우선순위, 보류 중), GitHub Pages 배포·성능 측정 마무리, 또는 다른 우선순위. splat.ply 파일들(1.8GB)을 어떻게 배포할지도 아직 미정(git엔 안 올림).
 
 ### 진행 방식 (사용자 합의)
 

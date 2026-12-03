@@ -8,6 +8,8 @@ import type {
 } from "./ViewerEngine.ts";
 import { parseProject, serializeProject } from "./project.ts";
 import { PerfOverlay } from "./PerfOverlay.tsx";
+import { type CameraSample } from "./cameraSample.ts";
+import { SCENES } from "./scenes.ts";
 
 const AXES = ["x", "y", "z"] as const;
 
@@ -122,12 +124,9 @@ function CropControls({
   );
 }
 
-// 주행 테스트용 경로: 원점을 중심으로 반지름 4인 원을 8개 점으로 나눈 것. (엔진이 부드러운 곡선으로 이어 준다)
-const CIRCLE_PATH: Vec3[] = Array.from({ length: 8 }, (_, i) => {
-  const angle = (i / 8) * Math.PI * 2;
-  return { x: Math.cos(angle) * 4, y: 0, z: Math.sin(angle) * 4 };
-});
-const DRIVE_SPEED = 2; // 초당 이동 거리
+// 주행 경로: nuScenes scene-0655의 실제 ego pose (egoPath.ts, DECISIONS.md 43~46번).
+// 원형 테스트 경로(CIRCLE_PATH)는 더 이상 안 쓴다 — 실제 경로로 교체 완료.
+const DRIVE_SPEED = 0.3; // 초당 이동 거리. 경로 스케일이 원형(반지름 4)보다 훨씬 작아져서(약 ±1) 속도도 비례해 낮췄다.
 
 function App() {
   // 캔버스를 붙일 <div>를 가리키는 손잡이. 처음엔 아직 div가 없으니 null.
@@ -138,6 +137,29 @@ function App() {
   // 프로젝트에는 있는데 아직 안 올라온 파일 이름들. (같은 이름이 여러 번 나올 수 있다)
   const [missingNames, setMissingNames] = useState<string[]>([]);
   const projectInputRef = useRef<HTMLInputElement>(null); // 숨겨 둔 JSON 선택창을 가리키는 손잡이
+  // "이 사진 위치에서 보기" 중일 때 와이프 경계선 위치(0=전부 복원 화면, 100=전부 실사 사진).
+  // 왼쪽(0~wipePosition%)엔 실사 사진을, 오른쪽엔 복원(splat) 화면을 그대로 보여준다.
+  const [wipePosition, setWipePosition] = useState(50);
+  // 지금 고른 장면과, 그 장면의 실제 ego 경로·카메라 샘플. 장면마다 다르므로
+  // public/{sceneId}/ego_path.json, camera_samples.json을 fetch로 받아 온다.
+  const [sceneId, setSceneId] = useState(SCENES[0].id);
+  const [egoPath, setEgoPath] = useState<Vec3[]>([]);
+  const [cameraSamples, setCameraSamples] = useState<CameraSample[]>([]);
+  // 어느 지점·카메라를 보고 있는지. cameraSamples는 "지점 x 카메라 6종" 전부를 가진 평평한 배열이라,
+  // 둘을 각각 고르고 찾아서(find) 쓴다.
+  const [pointIndex, setPointIndex] = useState(0);
+  const [cameraName, setCameraName] = useState("");
+  const points = Array.from(new Set(cameraSamples.map((s) => s.pointIndex))).map((index) => ({
+    index,
+    label: cameraSamples.find((s) => s.pointIndex === index)!.pointLabel,
+  }));
+  const cameraOptions = Array.from(new Set(cameraSamples.map((s) => s.camera))).map((camera) => ({
+    camera,
+    label: cameraSamples.find((s) => s.camera === camera)!.cameraLabel,
+  }));
+  const currentSample =
+    cameraSamples.find((s) => s.pointIndex === pointIndex && s.camera === cameraName) ??
+    cameraSamples[0];
 
   useEffect(() => {
     const container = containerRef.current; // (가) 손잡이가 가리키는 실제 div 꺼내기
@@ -161,10 +183,13 @@ function App() {
       // 테스트 자동화가 숫자를 읽을 수 있게 window.__viewerPerf를 열어 둔다.
       (window as unknown as { __viewerPerf?: () => unknown }).__viewerPerf = () => viewer.getPerf();
       // 주소에 ?sample 이 붙어 있으면 같은 사이트의 샘플(나비)을 바로 불러온다. 측정을 매번 똑같이 시작하려는 용도.
+      // 그게 아니면 드롭다운의 첫 장면을 바로 불러온다.
       if (new URLSearchParams(location.search).has("sample")) {
         viewer.loadUrl("./butterfly.spz").catch((error) => {
           setErrorMessage(`샘플: ${error instanceof Error ? error.message : String(error)}`);
         });
+      } else {
+        loadScene(viewer, sceneId);
       }
 
       cleanup = () => {
@@ -225,6 +250,43 @@ function App() {
     viewer.removeLayer(id);
   }
 
+  // 장면 하나를 통째로 불러온다: 기존 레이어를 다 지우고, 그 장면의 splat과
+  // 실제 ego 경로·카메라 샘플(public/{id}/*.json)을 받아 온다.
+  async function loadScene(viewer: ViewerEngine, id: string) {
+    setErrorMessage(null);
+    try {
+      const [pathRes, samplesRes] = await Promise.all([
+        fetch(`./${id}/ego_path.json`),
+        fetch(`./${id}/camera_samples.json`),
+      ]);
+      const path: Vec3[] = await pathRes.json();
+      const samples: CameraSample[] = await samplesRes.json();
+      setEgoPath(path);
+      setCameraSamples(samples);
+      setPointIndex(samples[0]?.pointIndex ?? 0);
+      setCameraName(samples[0]?.camera ?? "");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setErrorMessage(`${id} 경로/카메라 샘플: ${message}`);
+    }
+
+    viewer.releaseCameraSnap();
+    for (const layer of viewer.getLayers()) viewer.removeLayer(layer.id);
+    try {
+      await viewer.loadUrl(`./${id}/splat.ply`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setErrorMessage(`${id} splat: ${message}`);
+    }
+  }
+
+  function handleChangeScene(id: string) {
+    setSceneId(id);
+    const viewer = viewerRef.current;
+    if (!viewer) return;
+    loadScene(viewer, id);
+  }
+
   function handleToggleVisible(id: string, visible: boolean) {
     const viewer = viewerRef.current;
     if (!viewer) return;
@@ -254,7 +316,7 @@ function App() {
   }
 
   function handleStartDrive(id: string) {
-    viewerRef.current?.startLayerPath(id, CIRCLE_PATH, DRIVE_SPEED);
+    viewerRef.current?.startLayerPath(id, egoPath, DRIVE_SPEED);
   }
 
   function handleStopDrive(id: string) {
@@ -266,6 +328,15 @@ function App() {
     const viewer = viewerRef.current;
     if (!viewer) return;
     viewer.setFollowCamera(viewer.getFollowId() === id ? null : id);
+  }
+
+  // 실제 scene-0655의 카메라 샘플 포즈로 카메라를 고정한다. (4단계: 실사/복원 비교)
+  function handleViewFromSample(sample: CameraSample) {
+    viewerRef.current?.snapCameraToPose(sample.position, sample.quaternion, sample.fovYDeg);
+  }
+
+  function handleReleaseCameraSnap() {
+    viewerRef.current?.releaseCameraSnap();
   }
 
   function handleChangeCrop(id: string, crop: CropSettings) {
@@ -310,8 +381,117 @@ function App() {
   return (
     <>
       <div ref={containerRef} className="viewer" />
+      {/* 4단계: 실사/복원 비교. 카메라를 실제 샘플 위치에 고정한 동안에만 보여준다.
+          와이프: 사진을 clip-path로 왼쪽 wipePosition%만 잘라 보여줘서, 오른쪽은 그 아래의 splat 렌더링이 그대로 비친다. */}
+      {viewerRef.current?.isCameraSnapped() && currentSample && (
+        <>
+          <img
+            src={`./${sceneId}/${currentSample.photoFile}`}
+            alt={`실제 ${currentSample.cameraLabel} 사진`}
+            style={{
+              position: "absolute",
+              inset: 0,
+              width: "100%",
+              height: "100%",
+              objectFit: "contain",
+              clipPath: `inset(0 ${100 - wipePosition}% 0 0)`,
+              pointerEvents: "none",
+            }}
+          />
+          {/* 경계선: 사진과 splat 화면이 갈리는 자리를 눈으로 보여준다 */}
+          <div
+            style={{
+              position: "absolute",
+              top: 0,
+              bottom: 0,
+              left: `${wipePosition}%`,
+              width: 2,
+              background: "white",
+              pointerEvents: "none",
+            }}
+          />
+        </>
+      )}
       <PerfOverlay read={() => viewerRef.current?.getPerf() ?? null} />
       <h1>My Viewer</h1>
+      <label style={{ position: "relative" }}>
+        장면
+        <select value={sceneId} onChange={(e) => handleChangeScene(e.target.value)}>
+          {SCENES.map((scene) => (
+            <option key={scene.id} value={scene.id}>
+              {scene.label}
+            </option>
+          ))}
+        </select>
+      </label>{" "}
+      <label style={{ position: "relative" }}>
+        지점
+        <select
+          value={pointIndex}
+          onChange={(e) => {
+            const index = Number(e.target.value);
+            setPointIndex(index);
+            if (viewerRef.current?.isCameraSnapped()) {
+              const sample = cameraSamples.find(
+                (s) => s.pointIndex === index && s.camera === cameraName,
+              );
+              if (sample) handleViewFromSample(sample);
+            }
+          }}
+        >
+          {points.map((point) => (
+            <option key={point.index} value={point.index}>
+              {point.label}
+            </option>
+          ))}
+        </select>
+      </label>{" "}
+      <label style={{ position: "relative" }}>
+        카메라
+        <select
+          value={cameraName}
+          onChange={(e) => {
+            const camera = e.target.value;
+            setCameraName(camera);
+            if (viewerRef.current?.isCameraSnapped()) {
+              const sample = cameraSamples.find(
+                (s) => s.pointIndex === pointIndex && s.camera === camera,
+              );
+              if (sample) handleViewFromSample(sample);
+            }
+          }}
+        >
+          {cameraOptions.map((option) => (
+            <option key={option.camera} value={option.camera}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      </label>{" "}
+      <button
+        onClick={
+          viewerRef.current?.isCameraSnapped()
+            ? handleReleaseCameraSnap
+            : () => currentSample && handleViewFromSample(currentSample)
+        }
+        disabled={!currentSample}
+        style={{ position: "relative" }}
+      >
+        {viewerRef.current?.isCameraSnapped() ? "자유 시점으로" : "이 사진 위치에서 보기"}
+      </button>
+      {viewerRef.current?.isCameraSnapped() && (
+        <label style={{ position: "relative" }}>
+          {" "}와이프
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={1}
+            value={wipePosition}
+            onChange={(e) => setWipePosition(Number(e.target.value))}
+          />
+        </label>
+      )}
       {errorMessage && (
         <p style={{ position: "relative", color: "salmon" }}>{errorMessage}</p>
       )}
@@ -391,6 +571,7 @@ function App() {
                     })
                   }
                 />
+                {layer.rotation[axis]}°
               </label>
             ))}
             <button onClick={() => handleChangeRotation(layer.id, { x: 0, y: 0, z: 0 })}>
@@ -406,6 +587,7 @@ function App() {
                 value={layer.scale}
                 onChange={(e) => handleChangeScale(layer.id, Number(e.target.value))}
               />
+              {layer.scale}x
             </label>{" "}
             {/* crop이 null(glTF)이면 아무것도 안 그린다 */}
             {layer.crop && (

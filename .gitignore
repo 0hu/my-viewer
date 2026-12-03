@@ -25,3 +25,6 @@ dist-ssr
 
 # 백업 파일
 *.bak
+
+# nuScenes 장면 데이터(splat.ply 등). D:\nuscenes-pipeline로 다시 만들 수 있고, 장면당 수백MB라 git엔 안 올린다.
+public/scene-*/

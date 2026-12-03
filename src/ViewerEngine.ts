@@ -210,6 +210,10 @@ export class ViewerEngine {
   // 카메라가 따라가는 레이어의 id. null이면 평소처럼 마우스로 돌리는 자유 시점.
   private followId: string | null = null;
 
+  // "이 사진 위치에서 보기"로 카메라를 특정 포즈에 고정한 상태인지. true면 followId처럼 controls.update()를 건너뛴다.
+  private cameraSnapped = false;
+  private readonly defaultFov: number;
+
   // 이벤트 함수는 "화살표 함수 필드"로 만든다.
   // 화살표 함수는 만들어진 자리의 this(= 이 엔진)를 기억해서,
   // window가 나중에 불러도 this가 엔진으로 유지된다.
@@ -228,6 +232,7 @@ export class ViewerEngine {
       1000,
     );
     this.camera.position.z = 10;
+    this.defaultFov = this.camera.fov;
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
@@ -261,8 +266,9 @@ export class ViewerEngine {
       this.updatePaths(dt); // 경로를 달리는 레이어들 움직이기
       this.updateFollowCamera(); // 따라가는 중이면 카메라를 차 뒤로 옮기기
 
-      // 따라가는 중에 update()를 부르면 카메라가 컨트롤의 타깃 쪽으로 도로 돌아가 버린다. 그래서 건너뛴다.
-      if (!this.followId) this.controls.update(); // 관성 계산 → 카메라 위치 갱신
+      // 따라가는 중이거나 카메라를 특정 포즈에 고정한 중에는 건너뛴다.
+      // (안 그러면 컨트롤이 카메라를 자기 타깃 쪽으로 도로 돌려 버린다)
+      if (!this.followId && !this.cameraSnapped) this.controls.update(); // 관성 계산 → 카메라 위치 갱신
       this.renderer.render(this.scene, this.camera); // 갱신된 카메라로 찍기
       // 그린 "다음에" 잰다. 그래야 "이 프레임에 화면에 나왔다"가 맞는 말이 된다.
       this.perf.frame(
@@ -620,9 +626,51 @@ export class ViewerEngine {
     return this.followId;
   }
 
+  // 지금 카메라를 특정 포즈(실제 카메라 샘플 등)에 고정한 상태인지. (App의 버튼 표시용)
+  isCameraSnapped(): boolean {
+    return this.cameraSnapped;
+  }
+
+  // 카메라를 정확한 위치·방향(쿼터니언)·수직 화각으로 고정한다. "이 사진 위치에서 보기" 기능용.
+  // 따라가기(followId)와 마찬가지로 OrbitControls.update()를 건너뛰게 한다.
+  snapCameraToPose(
+    position: Vec3,
+    quaternion: { x: number; y: number; z: number; w: number },
+    fovYDeg: number,
+  ) {
+    this.setFollowCamera(null); // 따라가는 중이었다면 먼저 풀기 (두 모드가 같이 카메라를 움직이면 안 된다)
+    this.camera.position.set(position.x, position.y, position.z);
+    this.camera.quaternion.set(
+      quaternion.x,
+      quaternion.y,
+      quaternion.z,
+      quaternion.w,
+    );
+    this.camera.fov = fovYDeg;
+    this.camera.updateProjectionMatrix();
+    this.cameraSnapped = true;
+    this.notify();
+  }
+
+  // 카메라 고정을 풀고 마우스로 돌리는 자유 시점으로 돌아간다. 컨트롤의 회전 중심(target)을
+  // "카메라가 보던 방향으로 조금 앞"으로 옮겨서, 다음 update()가 카메라를 홱 돌리지 않게 한다.
+  releaseCameraSnap() {
+    if (!this.cameraSnapped) return;
+    this.cameraSnapped = false;
+    this.camera.fov = this.defaultFov;
+    this.camera.updateProjectionMatrix();
+
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(
+      this.camera.quaternion,
+    );
+    this.controls.target.copy(this.camera.position).addScaledVector(forward, 5);
+    this.notify();
+  }
+
   // 카메라가 따라갈 레이어를 정한다. null이면 마우스로 돌리는 자유 시점으로 돌아간다.
   setFollowCamera(id: string | null) {
     if (id !== null && !this.layers.has(id)) return; // 없는 레이어는 무시
+    if (id !== null) this.cameraSnapped = false; // 따라가기 시작하면 사진 포즈 고정은 해제
     const prevId = this.followId;
     this.followId = id;
 
@@ -652,10 +700,13 @@ export class ViewerEngine {
     const forward = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
 
     // ② 카메라가 있을 자리 = 차에서 "앞의 반대"로 FOLLOW_DISTANCE, 위로 FOLLOW_HEIGHT.
+    // 레이어의 "크기" 배율만큼 같이 줄여/늘려서, 차를 축소한 장면(예: 실제 스케일 splat)에서도
+    // 카메라가 차 크기에 비례한 거리를 유지한다.
+    const scale = layer.object.scale.x;
     const desired = car.clone();
 
-    desired.addScaledVector(forward, -FOLLOW_DISTANCE); // 뒤로 물러나기 (x, z 동시에)
-    desired.y += FOLLOW_HEIGHT;
+    desired.addScaledVector(forward, -FOLLOW_DISTANCE * scale); // 뒤로 물러나기 (x, z 동시에)
+    desired.y += FOLLOW_HEIGHT * scale;
     this.camera.position.copy(desired);
 
     // ③ 차를 바라보게 한다. lookAt은 카메라의 회전을 "이 점을 향하도록" 바로 계산해 준다.
